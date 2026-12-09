@@ -500,6 +500,37 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
       int ncells_input_grid = input_grid[itile].nxc * input_grid[itile].nyc;
       double *input_area_weight = NULL; input_area_weight = (double *)malloc(ncells_input_grid*sizeof(double));
 
+      // this catches cases where theres a missing value and cell measure, so that the missing value
+      // does not get interpretted as the actual area 
+      if(has_missing && cell_measures && cell_methods != CELL_METHODS_SUM) {
+        Interp_per_input_tile *minterp_gpu = interp_gpu[otile].input_tile+itile;
+        int nxcells = minterp_gpu->nxcells;
+        int halo = (opcode & CONSERVE_ORDER2) ? 1 : 0;
+        int nx = input_grid[itile].nxc;
+        int ny = input_grid[itile].nyc;
+        int data_size = (nx+2*halo)*(ny+2*halo);
+        double *field_data = field_in[itile].data;
+        double *field_area = field_in[itile].area;
+        double area_missing = field_in->var[varid].area_missing;
+        int missing_area_count = 0;
+
+        if(nxcells > 0) {
+#pragma acc parallel loop present(minterp_gpu[:1], minterp_gpu->input_parent_cell_index[:nxcells]) \
+                          copyin(field_data[:data_size], field_area[:ncells_input_grid]) \
+                          reduction(+:missing_area_count)
+          for(int ix=0; ix<nxcells; ix++) {
+            int ij = minterp_gpu->input_parent_cell_index[ix];
+            int data_index = halo ? (ij/nx+1)*(nx+2)+ij%nx+1 : ij;
+            if(field_data[data_index] != missing && field_area[ij] == area_missing)
+              missing_area_count++;
+          }
+        }
+        if(missing_area_count) {
+          fprintf(stderr, "name=%s, tile=%d\n", field_in->var[varid].name, itile);
+          mpp_error("conserve_interp: data is not missing but area is missing");
+        }
+      }
+
 #pragma acc enter data create(input_area_weight[:ncells_input_grid])
       get_input_area_weight(weights_exist, cell_measures, cell_methods, field_in+itile,
                             input_grid+itile, input_area_weight);
