@@ -808,7 +808,7 @@ void get_bounding_indices_gpu(const int ref_nlon_cells, const int ref_nlat_cells
   ref_min_lat = minval_double_gpu((ref_nlat_cells+1)*(ref_nlon_cells+1), ref_grid_lat);
   ref_max_lat = maxval_double_gpu((ref_nlat_cells+1)*(ref_nlon_cells+1), ref_grid_lat);
 
-#pragma acc parallel loop collapse(2) present(grid_lat[:nlat_gridpts*nlon_gridpts]) \
+#pragma acc parallel loop collapse(2) present(grid_lat[:nlat_gridpts]) \
                                       copyin(ref_min_lat, ref_max_lat) \
                                       copy(overlap_starts_here_index_tmp, overlap_ends_here_index_tmp)\
                                       reduction(min:overlap_starts_here_index_tmp) \
