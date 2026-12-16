@@ -790,8 +790,7 @@ void interp_data_order2( const Grid_config *output_grid, const Grid_config *inpu
 
 /*******************************************************************************
 void get_bounding_indices
-gets indices for kat that overlap with the ref_grid_lat
-TODO: THIS FUNCTION NEEDS A UNIT TEST
+gets indices for latitude rows that overlap with ref_grid_lat
 *******************************************************************************/
 void get_bounding_indices_gpu(const int ref_nlon_cells, const int ref_nlat_cells,
                               const int nlon_cells, const int nlat_cells,
@@ -799,7 +798,7 @@ void get_bounding_indices_gpu(const int ref_nlon_cells, const int ref_nlat_cells
                               int *overlap_starts_here_index, int *overlap_ends_here_index)
 {
 
-  int ref_min_lat, ref_max_lat;
+  double ref_min_lat, ref_max_lat;
   int overlap_starts_here_index_tmp = nlat_cells; //declared to avoid dereferencing
   int overlap_ends_here_index_tmp = -1;
 
@@ -809,7 +808,7 @@ void get_bounding_indices_gpu(const int ref_nlon_cells, const int ref_nlat_cells
   ref_min_lat = minval_double_gpu((ref_nlat_cells+1)*(ref_nlon_cells+1), ref_grid_lat);
   ref_max_lat = maxval_double_gpu((ref_nlat_cells+1)*(ref_nlon_cells+1), ref_grid_lat);
 
-#pragma acc parallel loop collapse(2) present(grid_lat[:nlat_gridpts]) \
+#pragma acc parallel loop collapse(2) present(grid_lat[:nlat_gridpts*nlon_gridpts]) \
                                       copyin(ref_min_lat, ref_max_lat) \
                                       copy(overlap_starts_here_index_tmp, overlap_ends_here_index_tmp)\
                                       reduction(min:overlap_starts_here_index_tmp) \

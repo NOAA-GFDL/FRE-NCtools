@@ -49,6 +49,12 @@ create_timeavg_test_ncfiles_SOURCES=create_timeavg_test_ncfiles.c
 c_test_version_SOURCES=libtests/c_test_version.c
 f_test_version_SOURCES=libtests/f_test_version.f90
 
+if ENABLE_GPU
+check_PROGRAMS += compare_fregrid_ocean
+compare_fregrid_ocean_SOURCES = fregrid_gpu/compare_ocean.c
+gpu_tests = fregrid_gpu/ocean
+endif
+
 TESTS_ENVIRONMENT = \
     top_srcdir=$(abs_top_srcdir); export top_srcdir; \
     builddir=$(abs_builddir); export builddir; \
@@ -155,12 +161,14 @@ TESTS = \
     timeavg/timavg-m \
     $(combine_tests) \
     $(land_util_tests) \
-    $(tools_tests)
+    $(tools_tests) \
+    $(gpu_tests)
 
 EXTRA_DIST = \
   init.sh \
   init.cfg \
   nc_cmp \
+  fregrid_gpu/ocean \
   make_hgrid/create_fv3_grid_spec_files \
   make_hgrid/grid_spec.tile1.ncl \
   make_hgrid/grid_spec.tile2.ncl \
