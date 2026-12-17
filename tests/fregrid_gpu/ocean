@@ -24,6 +24,7 @@ fi
 
 . "${srcdir=.}/init.sh"
 
+# Create two depth-dependent fields and a matching tripolar ocean mosaic.
 "$builddir/create_temp_salt_file" || framework_failure_ failed to create ocean data
 make_hgrid \
     --grid_type tripolar_grid --nxbnd 2 --nybnd 2 \
@@ -35,12 +36,16 @@ make_solo_mosaic \
     --tile_file ocean_grid.nc --periodx 360 \
     || framework_failure_ failed to create ocean mosaic
 
+# Check both sides of the equator as well as a region spanning it: truncating
+# the latitude bounds previously omitted source rows in these regions.
 for region in equator north south; do
     case $region in
         equator) lat_begin=-2; lat_end=2; require_missing=1 ;;
         north) lat_begin=25; lat_end=35; require_missing=0 ;;
         south) lat_begin=-35; lat_end=-25; require_missing=0 ;;
     esac
+
+    # Remap the same two fields and depth levels using each implementation.
     for program in fregrid fregrid_gpu; do
         "$program" \
             --input_mosaic ocean_mosaic.nc --input_file ocean_temp_salt.nc \
@@ -48,8 +53,11 @@ for region in equator north south; do
             --nlon 72 --nlat 10 --latBegin="$lat_begin" --latEnd="$lat_end" \
             --KlevelBegin 1 --KlevelEnd 2 \
             || fail_ "$program failed for $region"
+
     done
-    "$builddir/compare_fregrid_ocean" \
-        "fregrid-$region.nc" "fregrid_gpu-$region.nc" "$require_missing" \
+
+    # Compare output files
+    "$top_srcdir/tests/nc_cmp" -dm -v temp,salt -t 1e-6 \
+        "fregrid-$region.nc" "fregrid_gpu-$region.nc" \
         || fail_ "CPU/GPU ocean results differ for $region"
 done

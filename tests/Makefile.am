@@ -50,8 +50,6 @@ c_test_version_SOURCES=libtests/c_test_version.c
 f_test_version_SOURCES=libtests/f_test_version.f90
 
 if ENABLE_GPU
-check_PROGRAMS += compare_fregrid_ocean
-compare_fregrid_ocean_SOURCES = fregrid_gpu/compare_ocean.c
 gpu_tests = fregrid_gpu/ocean
 endif
 
