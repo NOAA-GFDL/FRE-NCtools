@@ -1,0 +1,114 @@
+#!/bin/sh
+
+# Copyright (C) 2026 Geophysical Fluid Dynamics Laboratory
+#
+# This file is part of the GFDL FRE NetCDF tools package (FRE-NCTools).
+#
+# FRE-NCtools is free software: you can redistribute it and/or modify it under
+# the terms of the GNU Lesser General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# FRE-NCtools is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser General Public
+# License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with FRE-NCtools.  If not, see
+# <http://www.gnu.org/licenses/>.
+
+if test "$VERBOSE" = yes; then
+    set -x
+fi
+
+. "${srcdir=.}/init.sh"
+
+# Only the first cell has a missing area. The fields distinguish missing data,
+# valid data with a missing area, and a sum that does not use the area measure.
+ncgen -o input.nc <<'EOF' || framework_failure_ failed to create cell-measure data
+netcdf input {
+dimensions:
+    xaxis = 4 ;
+    yaxis = 4 ;
+variables:
+    double xaxis(xaxis) ;
+        xaxis:cartesian_axis = "X" ;
+        xaxis:units = "degrees_east" ;
+    double yaxis(yaxis) ;
+        yaxis:cartesian_axis = "Y" ;
+        yaxis:units = "degrees_north" ;
+    double area(yaxis, xaxis) ;
+        area:missing_value = -7777. ;
+    double masked(yaxis, xaxis) ;
+        masked:missing_value = -9999. ;
+        masked:cell_measures = "area: area" ;
+    double invalid(yaxis, xaxis) ;
+        invalid:missing_value = -9999. ;
+        invalid:cell_measures = "area: area" ;
+    double total(yaxis, xaxis) ;
+        total:missing_value = -9999. ;
+        total:cell_measures = "area: area" ;
+        total:cell_methods = "area: sum" ;
+data:
+    xaxis = 5, 15, 25, 35 ;
+    yaxis = -30, -10, 10, 30 ;
+    area = -7777, 1, 1, 1, 1, 1, 1, 1,
+           1, 1, 1, 1, 1, 1, 1, 1 ;
+    masked = -9999, 2, 3, 4, 5, 6, 7, 8,
+             9, 10, 11, 12, 13, 14, 15, 16 ;
+    invalid = 1, 2, 3, 4, 5, 6, 7, 8,
+              9, 10, 11, 12, 13, 14, 15, 16 ;
+    total = 1, 2, 3, 4, 5, 6, 7, 8,
+            9, 10, 11, 12, 13, 14, 15, 16 ;
+}
+EOF
+
+make_hgrid \
+    --grid_type regular_lonlat_grid --nxbnd 2 --nybnd 2 \
+    --xbnd=0,40 --ybnd=-40,40 --nlon 8 --nlat 8 \
+    --grid_name input_grid \
+    || framework_failure_ failed to create input grid
+make_solo_mosaic \
+    --num_tiles 1 --dir ./ --mosaic_name input_mosaic \
+    --tile_file input_grid.nc \
+    || framework_failure_ failed to create input mosaic
+
+# Both implementations must reject a valid value with a missing area.
+for program in fregrid fregrid_gpu; do
+    if "$program" \
+        --input_mosaic input_mosaic.nc --input_file input.nc \
+        --scalar_field invalid --output_file "$program-invalid.nc" \
+        --nlon 4 --nlat 4 --lonBegin=0 --lonEnd=40 --latBegin=-40 --latEnd=40 \
+        > "$program-invalid.log" 2>&1; then
+        fail_ "$program accepted a missing area for valid data"
+    fi
+    grep -q 'data is not missing but area is missing' "$program-invalid.log" \
+        || fail_ "$program failed without the missing-area diagnostic"
+done
+
+# Missing data and area at the same cell, and area sums, must remain valid.
+for field in masked total; do
+    for program in fregrid fregrid_gpu; do
+        "$program" \
+            --input_mosaic input_mosaic.nc --input_file input.nc \
+            --scalar_field "$field" --output_file "$program-$field.nc" \
+            --nlon 4 --nlat 4 --lonBegin=0 --lonEnd=40 --latBegin=-40 --latEnd=40 \
+            || fail_ "$program failed for $field"
+    done
+    "$top_srcdir/tests/nc_cmp" -dm -v "$field" -t 1e-6 \
+        "fregrid-$field.nc" "fregrid_gpu-$field.nc" \
+        || fail_ "CPU/GPU cell-measure results differ for $field"
+done
+
+# A missing area outside the output region must not cause an error.
+for program in fregrid fregrid_gpu; do
+    "$program" \
+        --input_mosaic input_mosaic.nc --input_file input.nc \
+        --scalar_field invalid --output_file "$program-region.nc" \
+        --nlon 4 --nlat 2 --lonBegin=0 --lonEnd=40 --latBegin=0 --latEnd=40 \
+        || fail_ "$program rejected a non-overlapping missing area"
+done
+"$top_srcdir/tests/nc_cmp" -dm -v invalid -t 1e-6 \
+    fregrid-region.nc fregrid_gpu-region.nc \
+    || fail_ CPU/GPU regional cell-measure results differ
