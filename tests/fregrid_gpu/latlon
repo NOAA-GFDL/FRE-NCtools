@@ -46,7 +46,7 @@ for program in fregrid fregrid_gpu; do
         || fail_ "$program failed for lat-lon grid"
 done
 
-"$top_srcdir/tests/nc_cmp" -dm -v temp,salt -t 1e-6 \
+"$top_srcdir/tests/nc_cmp" -dm -v temp,salt -t 1e-9 \
     fregrid-latlon.nc fregrid_gpu-latlon.nc \
     || fail_ CPU/GPU lat-lon results differ
 "$top_srcdir/tests/nc_cmp" -dm -v tile1,tile1_cell,tile2_cell \

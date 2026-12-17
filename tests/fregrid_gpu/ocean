@@ -57,7 +57,7 @@ for region in equator north south; do
     done
 
     # Compare output files
-    "$top_srcdir/tests/nc_cmp" -dm -v temp,salt -t 1e-6 \
+    "$top_srcdir/tests/nc_cmp" -dm -v temp,salt -t 1e-9 \
         "fregrid-$region.nc" "fregrid_gpu-$region.nc" \
         || fail_ "CPU/GPU ocean results differ for $region"
     # Compare parent indices exactly and exchange areas with relative tolerance.
