@@ -51,7 +51,7 @@ for region in equator north south; do
             --input_mosaic ocean_mosaic.nc --input_file ocean_temp_salt.nc \
             --scalar_field temp,salt --output_file "$program-$region.nc" \
             --nlon 72 --nlat 10 --latBegin="$lat_begin" --latEnd="$lat_end" \
-            --KlevelBegin 1 --KlevelEnd 2 \
+            --KlevelBegin 1 --KlevelEnd 2 --remap_file "$program-$region-remap.nc" \
             || fail_ "$program failed for $region"
 
     done
@@ -60,4 +60,11 @@ for region in equator north south; do
     "$top_srcdir/tests/nc_cmp" -dm -v temp,salt -t 1e-6 \
         "fregrid-$region.nc" "fregrid_gpu-$region.nc" \
         || fail_ "CPU/GPU ocean results differ for $region"
+    # Compare parent indices exactly and exchange areas with relative tolerance.
+    "$top_srcdir/tests/nc_cmp" -dm -v tile1,tile1_cell,tile2_cell \
+        "fregrid-$region-remap.nc" "fregrid_gpu-$region-remap.nc" \
+        || fail_ "CPU/GPU ocean remap indices differ for $region"
+    "$top_srcdir/tests/nc_cmp" -d -v xgrid_area -T 1e-9 \
+        "fregrid-$region-remap.nc" "fregrid_gpu-$region-remap.nc" \
+        || fail_ "CPU/GPU ocean remap areas differ for $region"
 done

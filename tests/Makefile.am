@@ -50,7 +50,7 @@ c_test_version_SOURCES=libtests/c_test_version.c
 f_test_version_SOURCES=libtests/f_test_version.f90
 
 if ENABLE_GPU
-gpu_tests = fregrid_gpu/ocean
+gpu_tests = fregrid_gpu/ocean fregrid_gpu/latlon
 endif
 
 TESTS_ENVIRONMENT = \
@@ -167,6 +167,7 @@ EXTRA_DIST = \
   init.cfg \
   nc_cmp \
   fregrid_gpu/ocean \
+  fregrid_gpu/latlon \
   make_hgrid/create_fv3_grid_spec_files \
   make_hgrid/grid_spec.tile1.ncl \
   make_hgrid/grid_spec.tile2.ncl \

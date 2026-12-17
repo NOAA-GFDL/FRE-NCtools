@@ -42,7 +42,9 @@ sub get_vars($) {
 sub get_ncfile_sections($) {
     my ($file) = @_;
     my $ncdump = qx{ncdump $file};
-    my @sections = $ncdump =~ /dimensions:\n(.*)\nvariables:\n(.*)\n\/\/ global attributes:.*data:\n(.*)\n}/s;
+    die("ncdump failed for $file\n") if $? != 0;
+    my @sections = $ncdump =~ /dimensions:\n(.*?)\nvariables:\n(.*?)(?:\n\/\/ global attributes:.*?)?\ndata:\n(.*?)\n}/s;
+    die("Could not parse ncdump output for $file\n") if @sections != 3;
     return ( dimensions => $sections[0],
              variables => $sections[1],
              data => $sections[2] );
