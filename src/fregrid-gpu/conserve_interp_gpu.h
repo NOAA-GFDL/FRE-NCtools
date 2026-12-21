@@ -27,7 +27,7 @@ void setup_conserve_interp_gpu(int ntiles_in, Grid_config *grid_in, int ntiles_o
 
 void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int ntiles_in, const Grid_config *grid_in,
 			       int ntiles_out, const Grid_config *grid_out, const Field_config *field_in,
-                                   Field_config *field_out, int level, unsigned int opcode);
+                                   Field_config *field_out, int nz, unsigned int opcode);
 
 void read_remap_file_gpu(int ntiles_input_grid, int ntiles_output_grid,
                          Grid_config *output_grid, Grid_config *input_grid,

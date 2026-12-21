@@ -975,11 +975,9 @@ int main(int argc, char* argv[])
             printf("BILINEAR IS NOT SUPPORTED YET");
             //do_scalar_bilinear_interp(interp, l, ntiles_in, grid_in, grid_out, scalar_in, scalar_out, finer_step, fill_missing);
           }
-          else {
-            for(level_z=0; level_z<scalar_in->var[l].nz; level_z++)
-              do_scalar_conserve_interp_gpu(interp_gpu, l, ntiles_in, grid_in, ntiles_out, grid_out, scalar_in,
-                                            scalar_out, level_z, opcode);
-          }
+          else
+            do_scalar_conserve_interp_gpu(interp_gpu, l, ntiles_in, grid_in, ntiles_out, grid_out, scalar_in,
+                                          scalar_out, scalar_in->var[l].nz, opcode);
           if(vertical_interp) do_vertical_interp(&vgrid_in, &vgrid_out, grid_out, scalar_out, l);
           write_field_data(ntiles_out, scalar_out, grid_out, l, -1, level_n, m);
           if(scalar_out->var[l].interp_method == CONSERVE_ORDER2) {
@@ -1009,7 +1007,7 @@ int main(int argc, char* argv[])
             }
             else
               do_scalar_conserve_interp_gpu(interp_gpu, l, ntiles_in, grid_in, ntiles_out, grid_out,
-                                            scalar_in, scalar_out, 0, opcode);
+                                            scalar_in, scalar_out, 1, opcode);
             if(debug) {
               time_end = clock();
               time_do_interp += 1.0*(time_end - time_start)/CLOCKS_PER_SEC;
