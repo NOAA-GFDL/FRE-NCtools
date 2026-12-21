@@ -1,0 +1,101 @@
+#!/bin/sh
+
+# Copyright (C) 2026 Geophysical Fluid Dynamics Laboratory
+#
+# This file is part of the GFDL FRE NetCDF tools package (FRE-NCTools).
+#
+# FRE-NCtools is free software: you can redistribute it and/or modify it under
+# the terms of the GNU Lesser General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# FRE-NCtools is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser General Public
+# License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with FRE-NCtools.  If not, see
+# <http://www.gnu.org/licenses/>.
+
+if test "$VERBOSE" = yes; then
+    set -x
+fi
+
+. "${srcdir=.}/init.sh"
+
+# Two fields share the same data; only weighted has a cell-area measure.
+ncgen -o input.nc <<'EOF' || framework_failure_ failed to create input data
+netcdf input {
+dimensions:
+    xaxis = 4 ;
+    yaxis = 4 ;
+variables:
+    double xaxis(xaxis) ;
+        xaxis:cartesian_axis = "X" ;
+        xaxis:units = "degrees_east" ;
+    double yaxis(yaxis) ;
+        yaxis:cartesian_axis = "Y" ;
+        yaxis:units = "degrees_north" ;
+    double area(yaxis, xaxis) ;
+        area:units = "m2" ;
+    double plain(yaxis, xaxis) ;
+        plain:missing_value = -9999. ;
+    double weighted(yaxis, xaxis) ;
+        weighted:missing_value = -9999. ;
+        weighted:cell_measures = "area: area" ;
+data:
+    xaxis = 5, 15, 25, 35 ;
+    yaxis = -30, -10, 10, 30 ;
+    area = 1e12, 2e12, 1e12, 2e12, 1e12, 2e12, 1e12, 2e12,
+           1e12, 2e12, 1e12, 2e12, 1e12, 2e12, 1e12, 2e12 ;
+    plain = -9999, 2, 3, 4, 5, 6, 7, 8,
+            9, 10, 11, 12, 13, 14, 15, 16 ;
+    weighted = -9999, 2, 3, 4, 5, 6, 7, 8,
+               9, 10, 11, 12, 13, 14, 15, 16 ;
+}
+EOF
+
+make_hgrid \
+    --grid_type regular_lonlat_grid --nxbnd 2 --nybnd 2 \
+    --xbnd=0,40 --ybnd=-40,40 --nlon 8 --nlat 8 \
+    --grid_name input_grid \
+    || framework_failure_ failed to create input grid
+make_solo_mosaic \
+    --num_tiles 1 --dir ./ --mosaic_name input_mosaic \
+    --tile_file input_grid.nc \
+    || framework_failure_ failed to create input mosaic
+
+# The target grid includes uncovered cells and cells with multiple contributors.
+for program in fregrid fregrid_gpu; do
+    "$program" \
+        --input_mosaic input_mosaic.nc --input_file input.nc \
+        --scalar_field plain,weighted --output_file "$program-target.nc" \
+        --nlon 4 --nlat 2 --lonBegin=-20 --lonEnd=60 --latBegin=-40 --latEnd=40 \
+        --target_grid \
+        || fail_ "$program failed for target grid"
+done
+"$top_srcdir/tests/nc_cmp" -dm -v plain,weighted -t 1e-9 \
+    fregrid-target.nc fregrid_gpu-target.nc \
+    || fail_ CPU/GPU target-grid results differ
+
+# A cubed-sphere input exercises accumulation across all six input tiles.
+make_hgrid --grid_type gnomonic_ed --nlon 16 --grid_name cube_grid \
+    || framework_failure_ failed to create cubed-sphere grid
+"$builddir/create_daily_tile_files" cube_grid \
+    || framework_failure_ failed to create cubed-sphere data
+make_solo_mosaic --num_tiles 6 --dir ./ --mosaic_name cube_mosaic \
+    --tile_file cube_grid.tile1.nc,cube_grid.tile2.nc,cube_grid.tile3.nc,cube_grid.tile4.nc,cube_grid.tile5.nc,cube_grid.tile6.nc \
+    || framework_failure_ failed to create cubed-sphere mosaic
+for method in conserve_order1 conserve_order2; do
+    for program in fregrid fregrid_gpu; do
+        "$program" \
+            --input_mosaic cube_mosaic.nc --input_file test_output \
+            --scalar_field static --output_file "$program-$method.nc" \
+            --nlon 8 --nlat 4 --interp_method "$method" --target_grid \
+            || fail_ "$program failed for $method cubed-sphere target grid"
+    done
+    "$top_srcdir/tests/nc_cmp" -dm -v static -t 1e-6 \
+        "fregrid-$method.nc" "fregrid_gpu-$method.nc" \
+        || fail_ "CPU/GPU $method cubed-sphere target-grid results differ"
+done

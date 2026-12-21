@@ -584,34 +584,52 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
       }
 
       if( (target_grid) ) {
+        double *p_gridout_area = output_grid[otile].cell_area;
 #pragma acc parallel loop present(out_area[:ncells_output_grid])
         for(int i=0; i<ncells_output_grid; i++) out_area[i] = 0.0;
 
         for(int itile=0 ; itile<ntiles_input_grid; itile++) {
-          int ncells_input_grid = input_grid[itile].nxc * input_grid[itile].nyc;
           Interp_per_input_tile *minterp_gpu = NULL ; minterp_gpu = interp_gpu[otile].input_tile+itile;
-          double *p_gridin_area  = NULL ; p_gridin_area  = input_grid[itile].cell_area;
-          double *p_fieldin_area = NULL ; p_fieldin_area = field_in[itile].area;
           int ixcells = minterp_gpu->nxcells;
-#pragma acc parallel loop present(minterp_gpu->output_parent_cell_index[:ixcells], \
+          if(ixcells == 0) continue;
+
+          if(cell_measures) {
+            int ncells_input_grid = input_grid[itile].nxc * input_grid[itile].nyc;
+            double *p_gridin_area = input_grid[itile].cell_area;
+            double *p_fieldin_area = field_in[itile].area;
+#pragma acc parallel loop present(minterp_gpu[:1], \
+                                  minterp_gpu->output_parent_cell_index[:ixcells], \
                                   minterp_gpu->input_parent_cell_index[:ixcells], \
-                                  minterp_gpu->xcell_area[:ixcells],         \
-                                  out_area[:ncells_output_grid])\
-                           copyin(p_fieldin_area[:ncells_input_grid],\
+                                  minterp_gpu->xcell_area[:ixcells], \
+                                  out_area[:ncells_output_grid]) \
+                           copyin(p_fieldin_area[:ncells_input_grid], \
                                   p_gridin_area[:ncells_input_grid])
-          for(int ix=0; ix<ixcells; ix++) {
-            int ij2 = minterp_gpu->output_parent_cell_index[ix];
-            int ij1 = minterp_gpu->input_parent_cell_index[ix];
-            double area = minterp_gpu->xcell_area[ix];
-            if(cell_measures ) out_area[ij2] += (area*p_fieldin_area[ij1]/p_gridin_area[ij1]);
-            else out_area[ij2] += area;
+            for(int ix=0; ix<ixcells; ix++) {
+              int ij2 = minterp_gpu->output_parent_cell_index[ix];
+              int ij1 = minterp_gpu->input_parent_cell_index[ix];
+              double area = minterp_gpu->xcell_area[ix];
+#pragma acc atomic update
+              out_area[ij2] += area*p_fieldin_area[ij1]/p_gridin_area[ij1];
+            }
           }
-#pragma acc parallel loop present(p_fieldout_data[:ncells_output_grid], out_area[:ncells_output_grid], \
-                                  output_grid[otile].cell_area[:ncells_output_grid])
-          for(int i=0; i<ncells_output_grid; i++) {
-            if(p_fieldout_data[i] != missing)
-              p_fieldout_data[i] *=  (out_area[i]/output_grid[otile].cell_area[i]);
+          else {
+#pragma acc parallel loop present(minterp_gpu[:1], \
+                                  minterp_gpu->output_parent_cell_index[:ixcells], \
+                                  minterp_gpu->xcell_area[:ixcells], \
+                                  out_area[:ncells_output_grid])
+            for(int ix=0; ix<ixcells; ix++) {
+              int ij2 = minterp_gpu->output_parent_cell_index[ix];
+#pragma acc atomic update
+              out_area[ij2] += minterp_gpu->xcell_area[ix];
+            }
           }
+        }
+
+#pragma acc parallel loop present(p_fieldout_data[:ncells_output_grid], out_area[:ncells_output_grid]) \
+                          copyin(p_gridout_area[:ncells_output_grid])
+        for(int i=0; i<ncells_output_grid; i++) {
+          if(p_fieldout_data[i] != missing)
+            p_fieldout_data[i] *= out_area[i]/p_gridout_area[i];
         }
       }
     }
