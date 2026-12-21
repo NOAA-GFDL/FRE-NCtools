@@ -2197,7 +2197,7 @@ void get_input_data(int ntiles, Field_config *field, Grid_config *grid, Bound_co
 	  grad_c2l(&(grid[n].nx), &(grid[n].ny), field[n].data+p, grid[n].dx, grid[n].dy, grid[n].area,
 		   grid[n].edge_w, grid[n].edge_e, grid[n].edge_s, grid[n].edge_n,
 		   grid[n].en_n, grid[n].en_e, grid[n].vlon_t, grid[n].vlat_t,
-		   field[n].grad_x, field[n].grad_y, &is_true, &is_true, &is_true, &is_true);
+		   field[n].grad_x+k*nx*ny, field[n].grad_y+k*nx*ny, &is_true, &is_true, &is_true, &is_true);
 	}
 	/* where there is missing and using second order conservative interpolation, need to calculate mask for gradient */
 	if( field[n].var[varid].has_missing ) {

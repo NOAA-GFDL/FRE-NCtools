@@ -965,21 +965,28 @@ int main(int argc, char* argv[])
       /*--- to reduce memory usage, we are only do remapping for on horizontal level one time */
       for(level_n =0; level_n < scalar_in->var[l].nn; level_n++) {
         if(extrapolate) {
+          if(scalar_in->var[l].nz > 1 && scalar_in->var[l].cell_measures)
+            mpp_error("conserve_interp: cell_measures should be false when nz > 1");
+          if(scalar_in->var[l].nz > 1 && scalar_in->var[l].cell_methods == CELL_METHODS_SUM)
+            mpp_error("conserve_interp: cell_methods should not be sum when nz > 1");
           get_input_data(ntiles_in, scalar_in, grid_in, bound_T, l, -1, level_n, level_t, extrapolate, stop_crit);
           allocate_field_data(ntiles_out, scalar_out, grid_out, scalar_in->var[l].nz);
           if( opcode & BILINEAR ) {
             printf("BILINEAR IS NOT SUPPORTED YET");
             //do_scalar_bilinear_interp(interp, l, ntiles_in, grid_in, grid_out, scalar_in, scalar_out, finer_step, fill_missing);
           }
-          else
-            do_scalar_conserve_interp_gpu(interp_gpu, l, ntiles_in, grid_in, ntiles_out, grid_out, scalar_in,
-                                          scalar_out, opcode);
+          else {
+            for(level_z=0; level_z<scalar_in->var[l].nz; level_z++)
+              do_scalar_conserve_interp_gpu(interp_gpu, l, ntiles_in, grid_in, ntiles_out, grid_out, scalar_in,
+                                            scalar_out, level_z, opcode);
+          }
           if(vertical_interp) do_vertical_interp(&vgrid_in, &vgrid_out, grid_out, scalar_out, l);
           write_field_data(ntiles_out, scalar_out, grid_out, l, -1, level_n, m);
           if(scalar_out->var[l].interp_method == CONSERVE_ORDER2) {
             for(n=0; n<ntiles_in; n++) {
               free(scalar_in[n].grad_x);
               free(scalar_in[n].grad_y);
+              free(scalar_in[n].grad_mask);
             }
           }
           for(n=0; n<ntiles_in; n++) free(scalar_in[n].data);
@@ -1002,7 +1009,7 @@ int main(int argc, char* argv[])
             }
             else
               do_scalar_conserve_interp_gpu(interp_gpu, l, ntiles_in, grid_in, ntiles_out, grid_out,
-                                            scalar_in, scalar_out, opcode);
+                                            scalar_in, scalar_out, 0, opcode);
             if(debug) {
               time_end = clock();
               time_do_interp += 1.0*(time_end - time_start)/CLOCKS_PER_SEC;

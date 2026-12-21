@@ -465,7 +465,7 @@ void check_area_conservation(const int ntiles_output_grid, const int ntiles_inpu
 *******************************************************************************/
 void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int ntiles_input_grid, const Grid_config *input_grid,
                                    int ntiles_output_grid, const Grid_config *output_grid, const Field_config *field_in,
-                                   Field_config *field_out, unsigned int opcode)
+                                   Field_config *field_out, int level, unsigned int opcode)
 {
   int weights_exist = input_grid[0].weight_exist;;
   int cell_measures = field_in->var[varid].cell_measures;
@@ -478,7 +478,7 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
   for(int otile=0; otile<ntiles_output_grid; otile++) {
 
     int ncells_output_grid = output_grid[otile].nxc * output_grid[otile].nyc;
-    double *p_fieldout_data = NULL; p_fieldout_data = field_out[otile].data;
+    double *p_fieldout_data = field_out[otile].data + (size_t)level*ncells_output_grid;
     int *out_miss    = NULL ; out_miss = (int *)malloc(ncells_output_grid*sizeof(int));
     double *out_area = NULL ; out_area = (double *)malloc(ncells_output_grid*sizeof(double));
 
@@ -498,6 +498,9 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
     for(int itile=0 ; itile<ntiles_input_grid; itile++) {
 
       int ncells_input_grid = input_grid[itile].nxc * input_grid[itile].nyc;
+      int halo = (field_in->var[varid].interp_method == CONSERVE_ORDER2) ? 1 : 0;
+      int data_size = (input_grid[itile].nx+2*halo)*(input_grid[itile].ny+2*halo);
+      double *field_data = field_in[itile].data + (size_t)level*data_size;
       double *input_area_weight = NULL; input_area_weight = (double *)malloc(ncells_input_grid*sizeof(double));
 
       // this catches cases where theres a missing value and cell measure, so that the missing value
@@ -505,11 +508,7 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
       if(has_missing && cell_measures && cell_methods != CELL_METHODS_SUM) {
         Interp_per_input_tile *minterp_gpu = interp_gpu[otile].input_tile+itile;
         int nxcells = minterp_gpu->nxcells;
-        int halo = (opcode & CONSERVE_ORDER2) ? 1 : 0;
         int nx = input_grid[itile].nxc;
-        int ny = input_grid[itile].nyc;
-        int data_size = (nx+2*halo)*(ny+2*halo);
-        double *field_data = field_in[itile].data;
         double *field_area = field_in[itile].area;
         double area_missing = field_in->var[varid].area_missing;
         int missing_area_count = 0;
@@ -537,11 +536,13 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
 
       if(opcode & CONSERVE_ORDER1)
         interp_data_order1(output_grid+otile, input_grid+itile, interp_gpu[otile].input_tile+itile,
-                           input_area_weight, field_in[itile].data, p_fieldout_data, out_area, out_miss, missing);
+                           input_area_weight, field_data, p_fieldout_data, out_area, out_miss, missing);
       if(opcode & CONSERVE_ORDER2)
         interp_data_order2(output_grid+otile, input_grid+itile, interp_gpu[otile].input_tile+itile,
-                           input_area_weight, field_in[itile].data, p_fieldout_data, out_area, out_miss,
-                           field_in[itile].grad_mask, field_in[itile].grad_y, field_in[itile].grad_x,  missing);
+                           input_area_weight, field_data, p_fieldout_data, out_area, out_miss,
+                           field_in[itile].grad_mask + (size_t)level*ncells_input_grid,
+                           field_in[itile].grad_y + (size_t)level*ncells_input_grid,
+                           field_in[itile].grad_x + (size_t)level*ncells_input_grid, missing);
 
 #pragma acc exit data delete(input_area_weight[:ncells_input_grid])
       free(input_area_weight) ; input_area_weight=NULL;
@@ -649,24 +650,26 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
 
       int nx1  = input_grid[itile].nx;
       int ny1  = input_grid[itile].ny;
+      int halo = (field_in->var[varid].interp_method == CONSERVE_ORDER2) ? 1 : 0;
+      const double *field_data = field_in[itile].data + (size_t)level*(nx1+2*halo)*(ny1+2*halo);
 
       if( cell_measures ) {
         for(int ij=0; ij<nx1*ny1; ij++){
-          double dd = field_in[itile].data[ij];
+          double dd = field_data[ij];
           if(dd != missing) gsum_in += dd*field_in[itile].area[ij];
         }
         continue;
       }
       if ( cell_methods == CELL_METHODS_SUM ) {
         for(int ij=0; ij<nx1*ny1; ij++) {
-          double dd = field_in[itile].data[ij];
+          double dd = field_data[ij];
           if(dd != missing) gsum_in += dd;
         }
         continue;
       }
       else {
         for(int ij=0; ij<nx1*ny1; ij++) {
-          double dd = field_in[itile].data[ij];
+          double dd = field_data[ij];
           if(dd != missing) gsum_in += dd*input_grid[itile].cell_area[ij];
         }
       }
