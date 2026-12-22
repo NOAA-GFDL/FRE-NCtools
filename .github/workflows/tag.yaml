@@ -1,4 +1,9 @@
-name: Tag for release
+# Drafts a GitHub release, with the source tarball attached, whenever a new
+# version number reaches main in configure.ac.
+#
+# The tag is not created here. GitHub creates it when the draft is published, so
+# a failed run leaves nothing to clean up: fix the problem and run it again.
+name: Draft release
 on:
   workflow_dispatch:
   push:
@@ -6,76 +11,88 @@ on:
       - configure.ac
     branches:
       - 'main'
+
+permissions:
+  contents: write
+
 jobs:
-  tag_release:
+  check-version:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      release: ${{ steps.version.outputs.release }}
     steps:
-    - name: Checkout code
-      uses: actions/checkout@v4
-    - name: Get tag name
-      id: get-tag
-      run: echo "TAGNAME=`grep -o -E '?[0-9]{4}\.[0-9]{2}(\.[0-9]{2})?' configure.ac`" >> "$GITHUB_OUTPUT"
-    - name: Create tag
-      uses: actions/github-script@v5
-      env:
-        TAG: ${{ steps.get-tag.outputs.TAGNAME }}
-      with:
-        script: |
-          const title = process.env.TAG;
-          github.rest.git.createRef({
-            owner: context.repo.owner,
-            repo: context.repo.repo,
-            ref: `refs/tags/${title}`,
-            sha: context.sha
-          })
-  create-release-dist:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Read version and decide whether to release
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -nE 's/^ *\[(20[0-9]{2}\.[0-9]{2}(\.[0-9]{2})?(-dev)?)\],.*$/\1/p' configure.ac)
+          if ! [[ "$version" =~ ^[0-9.]+(-dev)?$ ]]; then
+            echo "::error::Could not read a single version number from configure.ac (got '$version')"
+            exit 1
+          fi
+
+          # Never touch a release that is already published. Drafts can be redone.
+          published=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases" \
+            --jq '.[] | select(.draft | not) | .tag_name')
+
+          release=true
+          if [[ "$version" == *-dev ]]; then
+            echo "::notice::$version is a development version, nothing to release"
+            release=false
+          elif grep -qxF -- "$version" <<< "$published"; then
+            echo "::notice::$version is already released, nothing to do"
+            release=false
+          fi
+
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "release=$release" >> "$GITHUB_OUTPUT"
+
+  draft-release:
+    needs: check-version
+    if: needs.check-version.outputs.release == 'true'
     runs-on: ubuntu-latest
-    needs: tag_release
+    # Same image as main.yml, so a release is built the way pull requests are tested
+    container:
+      image: ghcr.io/noaa-gfdl/fre-nctools-ci-rocky-gnu:14.2.0_v2
     steps:
-    - name: Checkout
-      uses: actions/checkout@v4
-      with:
-        submodules: recursive
-    - name: Install dependencies
-      run: |
-        sudo apt update
-        sudo apt-get install -y nco which netcdf-bin libnetcdf-dev \
-          libnetcdff-dev mpich gcc gfortran asciidoc docbook-xsl docbook-xml \
-          python3 python3-numpy python3-pytest perl git make libtool autoconf 
-    - name: Configure
-      run: |
-        mkdir build && cd build
-        autoreconf -if ../configure.ac
-        ../configure
-    - name: Build
-      run: |
-        cd build
-        make
-    - name: Run tests
-      run: |
-        cd build
-        make distcheck VERBOSE=1
-    - name: Upload test logs on failure
-      if: failure()
-      uses: actions/upload-artifact@v4
-      with:
-        name: test-logs
-        path: |
-          build/**/test-suite.log
-          build/**/tests/**/*.log
-          build/**/tests/**/*.trs
-          build/**/config.log
-    - name: Create distribution file
-      run: |
-        cd build
-        make dist
-    - name: Create release draft and upload file
-      uses: softprops/action-gh-release@v2
-      with:
-        files: |
-          build/fre-nctools-*.*.tar.gz
-          build/fre-nctools-*.*.*.tar.gz
-        draft: True
-        generate_release_notes: True
-        make_latest: True
-  
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Configure
+        run: |
+          mkdir build && cd build
+          autoreconf -i ../configure.ac
+          ../configure || { cat config.log; exit 1; }
+
+      - name: Build and test distribution
+        run: make -C build -j distcheck VERBOSE=1
+
+      - name: Upload test logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-logs
+          path: |
+            build/**/test-suite.log
+            build/**/tests/**/*.log
+            build/**/tests/**/*.trs
+            build/**/config.log
+
+      - name: Create release draft and upload file
+        uses: softprops/action-gh-release@v3
+        with:
+          # Required: this runs on a branch, so the action cannot infer the tag
+          tag_name: ${{ needs.check-version.outputs.version }}
+          target_commitish: ${{ github.sha }}
+          files: build/fre-nctools-${{ needs.check-version.outputs.version }}.tar.gz
+          fail_on_unmatched_files: true
+          draft: true
+          generate_release_notes: true
+          make_latest: true
