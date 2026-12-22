@@ -1,0 +1,262 @@
+#!/bin/sh
+
+# Copyright (C) 2026 Geophysical Fluid Dynamics Laboratory
+#
+# This file is part of the GFDL FRE NetCDF tools package (FRE-NCTools).
+#
+# FRE-NCtools is free software: you can redistribute it and/or modify it under
+# the terms of the GNU Lesser General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# FRE-NCtools is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser General Public
+# License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with FRE-NCtools.  If not, see
+# <http://www.gnu.org/licenses/>.
+
+if test "$VERBOSE" = yes; then
+    set -x
+fi
+
+. "${srcdir=.}/init.sh"
+
+# Include missing data, cell areas, and an extensive (area-sum) field.
+ncgen -o input.nc <<'EOF' || framework_failure_ failed to create input data
+netcdf input {
+dimensions:
+    xaxis = 4 ;
+    yaxis = 4 ;
+    zaxis = 2 ;
+variables:
+    double xaxis(xaxis) ;
+        xaxis:cartesian_axis = "X" ;
+        xaxis:units = "degrees_east" ;
+    double yaxis(yaxis) ;
+        yaxis:cartesian_axis = "Y" ;
+        yaxis:units = "degrees_north" ;
+    double zaxis(zaxis) ;
+        zaxis:cartesian_axis = "Z" ;
+        zaxis:units = "m" ;
+        zaxis:positive = "down" ;
+    double area(yaxis, xaxis) ;
+        area:units = "m2" ;
+    double plain(yaxis, xaxis) ;
+        plain:missing_value = -9999. ;
+    double weighted(yaxis, xaxis) ;
+        weighted:missing_value = -9999. ;
+        weighted:cell_measures = "area: area" ;
+    double total(yaxis, xaxis) ;
+        total:missing_value = -9999. ;
+        total:cell_methods = "area: sum" ;
+    double temp(zaxis, yaxis, xaxis) ;
+        temp:missing_value = -9999. ;
+data:
+    xaxis = 5, 15, 25, 35 ;
+    yaxis = -30, -10, 10, 30 ;
+    zaxis = 5, 15 ;
+    area = 1e12, 2e12, 1e12, 2e12, 1e12, 2e12, 1e12, 2e12,
+           1e12, 2e12, 1e12, 2e12, 1e12, 2e12, 1e12, 2e12 ;
+    plain = -9999, 2, 3, 4, 5, 6, 7, 8,
+            9, 10, 11, 12, 13, 14, 15, 16 ;
+    weighted = -9999, 2, 3, 4, 5, 6, 7, 8,
+               9, 10, 11, 12, 13, 14, 15, 16 ;
+    total = -9999, 2, 3, 4, 5, 6, 7, 8,
+            9, 10, 11, 12, 13, 14, 15, 16 ;
+    temp = -9999, 1, 1, 1, 1, 1, 1, 1,
+           1, 1, 1, 1, 1, 1, 1, 1,
+           2, 2, 2, 2, 2, -9999, 2, 2,
+           2, 2, 2, 2, 2, 2, 2, 2 ;
+}
+EOF
+
+make_hgrid --grid_type regular_lonlat_grid --nxbnd 2 --nybnd 2 \
+    --xbnd=0,40 --ybnd=-40,40 --nlon 8 --nlat 8 --grid_name input_grid \
+    || framework_failure_ failed to create input grid
+make_solo_mosaic --num_tiles 1 --dir ./ --mosaic_name input_mosaic \
+    --tile_file input_grid.nc \
+    || framework_failure_ failed to create input mosaic
+
+# Compare the reported fluxes and maximum area discrepancy, allowing for
+# rounding in the programs' six-significant-digit diagnostic output.
+compare_diagnostics () {
+    awk -v expected_flux="$3" -v expected_areas="$4" '
+    function abs(x) { return x < 0 ? -x : x }
+    function approx(a, b, scale) {
+        if (a !~ /^[ \t]*[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?[ \t]*$/ ||
+            b !~ /^[ \t]*[+-]?([0-9]+([.][0-9]*)?|[.][0-9]+)([eE][+-]?[0-9]+)?[ \t]*$/)
+            return 0
+        scale = abs(a) > abs(b) ? abs(a) : abs(b)
+        return abs(a-b) <= 1e-5 * (scale > 1 ? scale : 1)
+    }
+    /the flux\(data\*area\) sum of / {
+        line = $0
+        sub(/^.*sum of /, "", line)
+        split(line, fields, ":")
+        name = fields[1]
+        split(fields[2], values, /[,=]/)
+        if (FNR == NR) {
+            if (name in inputs) bad = 1
+            inputs[name] = values[2]; outputs[name] = values[4]; count++
+        } else {
+            if (seen_name[name]++ || !(name in inputs) || !approx(inputs[name], values[2]) ||
+                !approx(outputs[name], values[4])) {
+                print "Flux diagnostic differs for " name > "/dev/stderr"; bad = 1
+            }
+            seen++
+        }
+    }
+    /The maximum ratio change at / {
+        line = $0
+        sub(/^.* = /, "", line)
+        split(line, values, ",")
+        sub(/^.*=/, "", values[2])
+        sub(/^.*=/, "", values[3])
+        if (FNR == NR) {
+            areas++
+            ratio[areas] = values[1]; area[areas] = values[2]; recomputed[areas] = values[3]
+        } else {
+            seen_areas++
+            if (!approx(ratio[seen_areas], values[1]) || !approx(area[seen_areas], values[2]) ||
+                !approx(recomputed[seen_areas], values[3])) {
+                print "Area diagnostic differs" > "/dev/stderr"; bad = 1
+            }
+        }
+    }
+    END {
+        if (count != expected_flux || seen != count || areas != expected_areas || seen_areas != areas)
+            bad = 1
+        exit bad
+    }' "$1" "$2"
+}
+
+# Leave part of the output uncovered so the area check has a nonzero result.
+for program in fregrid fregrid_gpu; do
+    "$program" \
+        --input_mosaic input_mosaic.nc --input_file input.nc \
+        --scalar_field plain,weighted,total --output_file "$program.nc" \
+        --nlon 4 --nlat 2 --lonBegin=-20 --lonEnd=60 --latBegin=-40 --latEnd=40 \
+        --check_conserve > "$program.log" 2>&1 \
+        || { cat "$program.log"; fail_ "$program failed with --check_conserve"; }
+done
+compare_diagnostics fregrid.log fregrid_gpu.log 3 1 \
+    || fail_ CPU/GPU conservation diagnostics differ
+"$top_srcdir/tests/nc_cmp" -dm -v plain,weighted,total -t 1e-9 \
+    fregrid.nc fregrid_gpu.nc \
+    || fail_ CPU/GPU remapped results differ
+
+# Enabling diagnostics must not change the remapped fields.
+fregrid_gpu \
+    --input_mosaic input_mosaic.nc --input_file input.nc \
+    --scalar_field plain,weighted,total --output_file fregrid_gpu-unchecked.nc \
+    --nlon 4 --nlat 2 --lonBegin=-20 --lonEnd=60 --latBegin=-40 --latEnd=40 \
+    || fail_ GPU remapping without conservation checks failed
+"$top_srcdir/tests/nc_cmp" -dm -v plain,weighted,total -t 1e-9 \
+    fregrid_gpu.nc fregrid_gpu-unchecked.nc \
+    || fail_ conservation checks changed the remapped results
+
+# Target-grid normalization happens after the flux diagnostic.
+for program in fregrid fregrid_gpu; do
+    "$program" \
+        --input_mosaic input_mosaic.nc --input_file input.nc \
+        --scalar_field plain,weighted,total --output_file "$program-target.nc" \
+        --nlon 4 --nlat 2 --lonBegin=-20 --lonEnd=60 --latBegin=-40 --latEnd=40 \
+        --target_grid --check_conserve > "$program-target.log" 2>&1 \
+        || { cat "$program-target.log"; fail_ "$program failed for target grid"; }
+done
+compare_diagnostics fregrid-target.log fregrid_gpu-target.log 3 1 \
+    || fail_ CPU/GPU target-grid conservation diagnostics differ
+"$top_srcdir/tests/nc_cmp" -dm -v plain,weighted,total -t 1e-9 \
+    fregrid-target.nc fregrid_gpu-target.nc \
+    || fail_ CPU/GPU target-grid results differ
+
+# Check diagnostics both while writing remap weights and when reading them back.
+for mode in write read; do
+    for program in fregrid fregrid_gpu; do
+        "$program" \
+            --input_mosaic input_mosaic.nc --input_file input.nc \
+            --scalar_field plain,weighted,total --output_file "$program-$mode.nc" \
+            --nlon 4 --nlat 2 --lonBegin=-20 --lonEnd=60 --latBegin=-40 --latEnd=40 \
+            --remap_file "$program-remap.nc" --check_conserve > "$program-$mode.log" 2>&1 \
+            || { cat "$program-$mode.log"; fail_ "$program failed for remap $mode"; }
+        if test "$mode" = read; then
+            grep -F 'Finish reading index and weight' "$program-$mode.log" > /dev/null \
+                || fail_ "$program did not read its remap file"
+        fi
+    done
+    compare_diagnostics "fregrid-$mode.log" "fregrid_gpu-$mode.log" 3 1 \
+        || fail_ "CPU/GPU conservation diagnostics differ for remap $mode"
+done
+
+# Extrapolation remaps multiple levels and reports their combined flux.
+for program in fregrid fregrid_gpu; do
+    "$program" \
+        --input_mosaic input_mosaic.nc --input_file input.nc \
+        --scalar_field temp --output_file "$program-levels.nc" \
+        --nlon 4 --nlat 2 --lonBegin=-20 --lonEnd=60 --latBegin=-40 --latEnd=40 \
+        --extrapolate --check_conserve > "$program-levels.log" 2>&1 \
+        || { cat "$program-levels.log"; fail_ "$program failed for multiple levels"; }
+done
+compare_diagnostics fregrid-levels.log fregrid_gpu-levels.log 1 1 \
+    || fail_ CPU/GPU multi-level conservation diagnostics differ
+"$top_srcdir/tests/nc_cmp" -dm -v temp -t 1e-9 \
+    fregrid-levels.nc fregrid_gpu-levels.nc \
+    || fail_ CPU/GPU multi-level remapped results differ
+
+# A cubed-sphere input exercises multiple tiles and second-order halos.
+make_hgrid --grid_type gnomonic_ed --nlon 16 --grid_name cube_grid \
+    || framework_failure_ failed to create cubed-sphere grid
+"$builddir/create_daily_tile_files" cube_grid \
+    || framework_failure_ failed to create cubed-sphere data
+make_solo_mosaic --num_tiles 6 --dir ./ --mosaic_name cube_mosaic \
+    --tile_file cube_grid.tile1.nc,cube_grid.tile2.nc,cube_grid.tile3.nc,cube_grid.tile4.nc,cube_grid.tile5.nc,cube_grid.tile6.nc \
+    || framework_failure_ failed to create cubed-sphere mosaic
+for method in conserve_order1 conserve_order2; do
+    for program in fregrid fregrid_gpu; do
+        "$program" \
+            --input_mosaic cube_mosaic.nc --input_file test_output \
+            --scalar_field static --output_file "$program-$method.nc" \
+            --nlon 4 --nlat 2 --lonBegin=0 --lonEnd=40 --latBegin=-40 --latEnd=40 \
+            --interp_method "$method" --check_conserve > "$program-$method.log" 2>&1 \
+            || { cat "$program-$method.log"; fail_ "$program failed for $method"; }
+    done
+    compare_diagnostics "fregrid-$method.log" "fregrid_gpu-$method.log" 1 1 \
+        || fail_ "CPU/GPU $method conservation diagnostics differ"
+    "$top_srcdir/tests/nc_cmp" -dm -v static -t 1e-6 \
+        "fregrid-$method.nc" "fregrid_gpu-$method.nc" \
+        || fail_ "CPU/GPU $method remapped results differ"
+done
+
+# Sum flux across multiple output tiles.
+for side in west east; do
+    case $side in
+        west) bounds=0,20 ;;
+        east) bounds=20,40 ;;
+    esac
+    make_hgrid --grid_type regular_lonlat_grid --nxbnd 2 --nybnd 2 \
+        --xbnd="$bounds" --ybnd=-40,40 --nlon 4 --nlat 8 --grid_name "$side" \
+        || framework_failure_ "failed to create $side output grid"
+done
+ncdump east.nc > east.cdl || framework_failure_ failed to dump east grid
+grep -F 'tile = "tile1"' east.cdl > /dev/null \
+    || framework_failure_ failed to find east tile name
+sed 's/tile = "tile1"/tile = "tile2"/' east.cdl > east-renamed.cdl \
+    || framework_failure_ failed to rename east tile
+ncgen -o east-renamed.nc east-renamed.cdl \
+    || framework_failure_ failed to create renamed east grid
+make_solo_mosaic --num_tiles 2 --dir ./ --mosaic_name output_mosaic \
+    --tile_file west.nc,east-renamed.nc \
+    || framework_failure_ failed to create output mosaic
+for program in fregrid fregrid_gpu; do
+    "$program" \
+        --input_mosaic input_mosaic.nc --input_file input.nc \
+        --output_mosaic output_mosaic.nc --scalar_field plain \
+        --output_file "$program-multitile.nc" --check_conserve \
+        > "$program-multitile.log" 2>&1 \
+        || { cat "$program-multitile.log"; fail_ "$program failed for multiple output tiles"; }
+done
+compare_diagnostics fregrid-multitile.log fregrid_gpu-multitile.log 1 2 \
+    || fail_ CPU/GPU multi-tile conservation diagnostics differ

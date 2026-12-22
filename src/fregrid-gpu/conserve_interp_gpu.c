@@ -44,6 +44,7 @@ void setup_conserve_interp_gpu(int ntiles_input_grid, Grid_config *input_grid, i
   if( opcode & READ) {
     read_remap_file_gpu(ntiles_input_grid, ntiles_output_grid, output_grid, input_grid, interp_gpu, opcode);
     copy_interp_to_device_gpu(ntiles_input_grid, ntiles_output_grid, interp_gpu, opcode);
+    if(opcode & CHECK_CONSERVE) check_area_conservation(ntiles_output_grid, ntiles_input_grid, output_grid, interp_gpu);
     return;
   }
 
@@ -426,15 +427,21 @@ void check_area_conservation(const int ntiles_output_grid, const int ntiles_inpu
     double max_ratio=0.0, ratio_change=0.0, max_area=0.0;
     double *recomputed_output_area = NULL; recomputed_output_area = (double *)calloc(ncells,sizeof(double));
 
+#pragma acc enter data copyin(recomputed_output_area[:ncells])
     /* sum over exchange grid to get the area of output grid cells*/
     for(int itile=0; itile<ntiles_input_grid; itile++) {
       Interp_per_input_tile *m_interp = interp_gpu[otile].input_tile+itile;
       int nxcells = m_interp->nxcells;
+      if(nxcells == 0) continue;
+#pragma acc parallel loop present(m_interp[:1], m_interp->output_parent_cell_index[:nxcells], \
+                                  m_interp->xcell_area[:nxcells], recomputed_output_area[:ncells])
       for(int i=0; i<nxcells; i++) {
         int ii = m_interp->output_parent_cell_index[i];
+#pragma acc atomic update
         recomputed_output_area[ii] += m_interp->xcell_area[i];
       }
     }
+#pragma acc exit data copyout(recomputed_output_area[:ncells])
 
     /* compare actual area and recomputed_output_area */
     for(int ij=0 ; ij<ncells ; ij++) {
@@ -450,6 +457,7 @@ void check_area_conservation(const int ntiles_output_grid, const int ntiles_inpu
                ij%nlon_output_cells, ij/nlon_output_cells, ratio_change, output_grid[otile].cell_area[ij],recomputed_output_area[ij]);
       }
     }
+    if(max_ratio == 0.0) max_area = recomputed_output_area[max_ij];
     printf("The maximum ratio change at (%d,%d) = %g, area1=%g, recomputed_output_area=%g\n",
            max_ij%nlon_output_cells, max_ij/nlon_output_cells, max_ratio, output_grid[otile].cell_area[max_ij], max_area);
 
@@ -465,7 +473,7 @@ void check_area_conservation(const int ntiles_output_grid, const int ntiles_inpu
 *******************************************************************************/
 void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int ntiles_input_grid, const Grid_config *input_grid,
                                    int ntiles_output_grid, const Grid_config *output_grid, const Field_config *field_in,
-                                   Field_config *field_out, unsigned int opcode)
+                                   Field_config *field_out, int nz, unsigned int opcode)
 {
   int weights_exist = input_grid[0].weight_exist;;
   int cell_measures = field_in->var[varid].cell_measures;
@@ -475,10 +483,10 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
   double missing = (has_missing) ? field_in->var[varid].missing : -MAXVAL;
   double gsum_out=0.0;
 
-  for(int otile=0; otile<ntiles_output_grid; otile++) {
+  for(int level=0; level<nz; level++) for(int otile=0; otile<ntiles_output_grid; otile++) {
 
     int ncells_output_grid = output_grid[otile].nxc * output_grid[otile].nyc;
-    double *p_fieldout_data = NULL; p_fieldout_data = field_out[otile].data;
+    double *p_fieldout_data = field_out[otile].data + (size_t)level*ncells_output_grid;
     int *out_miss    = NULL ; out_miss = (int *)malloc(ncells_output_grid*sizeof(int));
     double *out_area = NULL ; out_area = (double *)malloc(ncells_output_grid*sizeof(double));
 
@@ -497,8 +505,39 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
 
     for(int itile=0 ; itile<ntiles_input_grid; itile++) {
 
+      if(interp_gpu[otile].input_tile[itile].nxcells == 0) continue;
       int ncells_input_grid = input_grid[itile].nxc * input_grid[itile].nyc;
+      int halo = (field_in->var[varid].interp_method == CONSERVE_ORDER2) ? 1 : 0;
+      int data_size = (input_grid[itile].nx+2*halo)*(input_grid[itile].ny+2*halo);
+      double *field_data = field_in[itile].data + (size_t)level*data_size;
       double *input_area_weight = NULL; input_area_weight = (double *)malloc(ncells_input_grid*sizeof(double));
+
+      // this catches cases where theres a missing value and cell measure, so that the missing value
+      // does not get interpretted as the actual area 
+      if(has_missing && cell_measures && cell_methods != CELL_METHODS_SUM) {
+        Interp_per_input_tile *minterp_gpu = interp_gpu[otile].input_tile+itile;
+        int nxcells = minterp_gpu->nxcells;
+        int nx = input_grid[itile].nxc;
+        double *field_area = field_in[itile].area;
+        double area_missing = field_in->var[varid].area_missing;
+        int missing_area_count = 0;
+
+        if(nxcells > 0) {
+#pragma acc parallel loop present(minterp_gpu[:1], minterp_gpu->input_parent_cell_index[:nxcells]) \
+                          copyin(field_data[:data_size], field_area[:ncells_input_grid]) \
+                          reduction(+:missing_area_count)
+          for(int ix=0; ix<nxcells; ix++) {
+            int ij = minterp_gpu->input_parent_cell_index[ix];
+            int data_index = halo ? (ij/nx+1)*(nx+2)+ij%nx+1 : ij;
+            if(field_data[data_index] != missing && field_area[ij] == area_missing)
+              missing_area_count++;
+          }
+        }
+        if(missing_area_count) {
+          fprintf(stderr, "name=%s, tile=%d\n", field_in->var[varid].name, itile);
+          mpp_error("conserve_interp: data is not missing but area is missing");
+        }
+      }
 
 #pragma acc enter data create(input_area_weight[:ncells_input_grid])
       get_input_area_weight(weights_exist, cell_measures, cell_methods, field_in+itile,
@@ -506,11 +545,13 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
 
       if(opcode & CONSERVE_ORDER1)
         interp_data_order1(output_grid+otile, input_grid+itile, interp_gpu[otile].input_tile+itile,
-                           input_area_weight, field_in[itile].data, p_fieldout_data, out_area, out_miss, missing);
+                           input_area_weight, field_data, p_fieldout_data, out_area, out_miss, missing);
       if(opcode & CONSERVE_ORDER2)
         interp_data_order2(output_grid+otile, input_grid+itile, interp_gpu[otile].input_tile+itile,
-                           input_area_weight, field_in[itile].data, p_fieldout_data, out_area, out_miss,
-                           field_in[itile].grad_mask, field_in[itile].grad_y, field_in[itile].grad_x,  missing);
+                           input_area_weight, field_data, p_fieldout_data, out_area, out_miss,
+                           field_in[itile].grad_mask + (size_t)level*ncells_input_grid,
+                           field_in[itile].grad_y + (size_t)level*ncells_input_grid,
+                           field_in[itile].grad_x + (size_t)level*ncells_input_grid, missing);
 
 #pragma acc exit data delete(input_area_weight[:ncells_input_grid])
       free(input_area_weight) ; input_area_weight=NULL;
@@ -518,13 +559,14 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
     } //itile
 
     if(opcode & CHECK_CONSERVE) {
-#pragma acc enter data copyin(gsum_out)
+      double tile_sum = 0.0;
 #pragma acc parallel loop present(out_area[:ncells_output_grid],\
                                   p_fieldout_data[:ncells_output_grid])\
-                          reduction(+:gsum_out)
+                          reduction(+:tile_sum)
       for(int i=0; i<ncells_output_grid; i++) {
-        if(out_area[i] > 0) gsum_out += p_fieldout_data[i];
+        if(out_area[i] > 0) tile_sum += p_fieldout_data[i];
       }
+      gsum_out += tile_sum;
     }
 
     if ( cell_methods == CELL_METHODS_SUM ) {
@@ -553,34 +595,52 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
       }
 
       if( (target_grid) ) {
+        double *p_gridout_area = output_grid[otile].cell_area;
 #pragma acc parallel loop present(out_area[:ncells_output_grid])
         for(int i=0; i<ncells_output_grid; i++) out_area[i] = 0.0;
 
         for(int itile=0 ; itile<ntiles_input_grid; itile++) {
-          int ncells_input_grid = input_grid[itile].nxc * input_grid[itile].nyc;
           Interp_per_input_tile *minterp_gpu = NULL ; minterp_gpu = interp_gpu[otile].input_tile+itile;
-          double *p_gridin_area  = NULL ; p_gridin_area  = input_grid[itile].cell_area;
-          double *p_fieldin_area = NULL ; p_fieldin_area = field_in[itile].area;
           int ixcells = minterp_gpu->nxcells;
-#pragma acc parallel loop present(minterp_gpu->output_parent_cell_index[:ixcells], \
+          if(ixcells == 0) continue;
+
+          if(cell_measures) {
+            int ncells_input_grid = input_grid[itile].nxc * input_grid[itile].nyc;
+            double *p_gridin_area = input_grid[itile].cell_area;
+            double *p_fieldin_area = field_in[itile].area;
+#pragma acc parallel loop present(minterp_gpu[:1], \
+                                  minterp_gpu->output_parent_cell_index[:ixcells], \
                                   minterp_gpu->input_parent_cell_index[:ixcells], \
-                                  minterp_gpu->xcell_area[:ixcells],         \
-                                  out_area[:ncells_output_grid])\
-                           copyin(p_fieldin_area[:ncells_input_grid],\
+                                  minterp_gpu->xcell_area[:ixcells], \
+                                  out_area[:ncells_output_grid]) \
+                           copyin(p_fieldin_area[:ncells_input_grid], \
                                   p_gridin_area[:ncells_input_grid])
-          for(int ix=0; ix<ixcells; ix++) {
-            int ij2 = minterp_gpu->output_parent_cell_index[ix];
-            int ij1 = minterp_gpu->input_parent_cell_index[ix];
-            double area = minterp_gpu->xcell_area[ix];
-            if(cell_measures ) out_area[ij2] += (area*p_fieldin_area[ij1]/p_gridin_area[ij1]);
-            else out_area[ij2] += area;
+            for(int ix=0; ix<ixcells; ix++) {
+              int ij2 = minterp_gpu->output_parent_cell_index[ix];
+              int ij1 = minterp_gpu->input_parent_cell_index[ix];
+              double area = minterp_gpu->xcell_area[ix];
+#pragma acc atomic update
+              out_area[ij2] += area*p_fieldin_area[ij1]/p_gridin_area[ij1];
+            }
           }
-#pragma acc parallel loop present(p_fieldout_data[:ncells_output_grid], out_area[:ncells_output_grid], \
-                                  output_grid[otile].cell_area[:ncells_output_grid])
-          for(int i=0; i<ncells_output_grid; i++) {
-            if(p_fieldout_data[i] != missing)
-              p_fieldout_data[i] *=  (out_area[i]/output_grid[otile].cell_area[i]);
+          else {
+#pragma acc parallel loop present(minterp_gpu[:1], \
+                                  minterp_gpu->output_parent_cell_index[:ixcells], \
+                                  minterp_gpu->xcell_area[:ixcells], \
+                                  out_area[:ncells_output_grid])
+            for(int ix=0; ix<ixcells; ix++) {
+              int ij2 = minterp_gpu->output_parent_cell_index[ix];
+#pragma acc atomic update
+              out_area[ij2] += minterp_gpu->xcell_area[ix];
+            }
           }
+        }
+
+#pragma acc parallel loop present(p_fieldout_data[:ncells_output_grid], out_area[:ncells_output_grid]) \
+                          copyin(p_gridout_area[:ncells_output_grid])
+        for(int i=0; i<ncells_output_grid; i++) {
+          if(p_fieldout_data[i] != missing)
+            p_fieldout_data[i] *= out_area[i]/p_gridout_area[i];
         }
       }
     }
@@ -591,7 +651,7 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
 
     free(out_area); out_area = NULL;
     free(out_miss); out_miss = NULL;
-  } // otile
+  } // level and otile
 
   /* conservation check if needed */
   if(opcode & CHECK_CONSERVE) {
@@ -600,25 +660,17 @@ void do_scalar_conserve_interp_gpu(Interp_config_gpu *interp_gpu, int varid, int
 
       int nx1  = input_grid[itile].nx;
       int ny1  = input_grid[itile].ny;
-
-      if( cell_measures ) {
-        for(int ij=0; ij<nx1*ny1; ij++){
-          double dd = field_in[itile].data[ij];
-          if(dd != missing) gsum_in += dd*field_in[itile].area[ij];
-        }
-        continue;
-      }
-      if ( cell_methods == CELL_METHODS_SUM ) {
-        for(int ij=0; ij<nx1*ny1; ij++) {
-          double dd = field_in[itile].data[ij];
-          if(dd != missing) gsum_in += dd;
-        }
-        continue;
-      }
-      else {
-        for(int ij=0; ij<nx1*ny1; ij++) {
-          double dd = field_in[itile].data[ij];
-          if(dd != missing) gsum_in += dd*input_grid[itile].cell_area[ij];
+      int halo = (field_in->var[varid].interp_method == CONSERVE_ORDER2) ? 1 : 0;
+      for(int level=0; level<nz; level++) {
+        const double *field_data = field_in[itile].data + (size_t)level*(nx1+2*halo)*(ny1+2*halo);
+        for(int j=0; j<ny1; j++) for(int i=0; i<nx1; i++) {
+          int ij = j*nx1+i;
+          double dd = field_data[(j+halo)*(nx1+2*halo)+i+halo];
+          if(dd != missing) {
+            if(cell_measures) gsum_in += dd*field_in[itile].area[ij];
+            else if(cell_methods == CELL_METHODS_SUM) gsum_in += dd;
+            else gsum_in += dd*input_grid[itile].cell_area[ij];
+          }
         }
       }
     }
@@ -759,8 +811,7 @@ void interp_data_order2( const Grid_config *output_grid, const Grid_config *inpu
 
 /*******************************************************************************
 void get_bounding_indices
-gets indices for kat that overlap with the ref_grid_lat
-TODO: THIS FUNCTION NEEDS A UNIT TEST
+gets indices for latitude rows that overlap with ref_grid_lat
 *******************************************************************************/
 void get_bounding_indices_gpu(const int ref_nlon_cells, const int ref_nlat_cells,
                               const int nlon_cells, const int nlat_cells,
@@ -768,7 +819,7 @@ void get_bounding_indices_gpu(const int ref_nlon_cells, const int ref_nlat_cells
                               int *overlap_starts_here_index, int *overlap_ends_here_index)
 {
 
-  int ref_min_lat, ref_max_lat;
+  double ref_min_lat, ref_max_lat;
   int overlap_starts_here_index_tmp = nlat_cells; //declared to avoid dereferencing
   int overlap_ends_here_index_tmp = -1;
 

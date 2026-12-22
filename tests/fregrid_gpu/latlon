@@ -1,0 +1,57 @@
+#!/bin/sh
+
+# Copyright (C) 2026 Geophysical Fluid Dynamics Laboratory
+#
+# This file is part of the GFDL FRE NetCDF tools package (FRE-NCTools).
+#
+# FRE-NCtools is free software: you can redistribute it and/or modify it under
+# the terms of the GNU Lesser General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# FRE-NCtools is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser General Public
+# License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with FRE-NCtools.  If not, see
+# <http://www.gnu.org/licenses/>.
+
+if test "$VERBOSE" = yes; then
+    set -x
+fi
+
+. "${srcdir=.}/init.sh"
+
+# Create fields on a regular global latitude-longitude grid.
+"$builddir/create_temp_salt_file" || framework_failure_ failed to create input data
+make_hgrid \
+    --grid_type regular_lonlat_grid --nxbnd 2 --nybnd 2 \
+    --xbnd=0,360 --ybnd=-90,90 --nlon 720 --nlat 360 \
+    --grid_name latlon_grid \
+    || framework_failure_ failed to create lat-lon grid
+make_solo_mosaic \
+    --num_tiles 1 --dir ./ --mosaic_name latlon_mosaic \
+    --tile_file latlon_grid.nc --periodx 360 \
+    || framework_failure_ failed to create lat-lon mosaic
+
+# Remap two levels to a coarser regional grid with both implementations.
+for program in fregrid fregrid_gpu; do
+    "$program" \
+        --input_mosaic latlon_mosaic.nc --input_file ocean_temp_salt.nc \
+        --scalar_field temp,salt --output_file "$program-latlon.nc" \
+        --nlon 72 --nlat 10 --latBegin=-2 --latEnd=2 \
+        --KlevelBegin 1 --KlevelEnd 2 --remap_file "$program-latlon-remap.nc" \
+        || fail_ "$program failed for lat-lon grid"
+done
+
+"$top_srcdir/tests/nc_cmp" -dm -v temp,salt -t 1e-9 \
+    fregrid-latlon.nc fregrid_gpu-latlon.nc \
+    || fail_ CPU/GPU lat-lon results differ
+"$top_srcdir/tests/nc_cmp" -dm -v tile1,tile1_cell,tile2_cell \
+    fregrid-latlon-remap.nc fregrid_gpu-latlon-remap.nc \
+    || fail_ CPU/GPU lat-lon remap indices differ
+"$top_srcdir/tests/nc_cmp" -d -v xgrid_area -T 1e-9 \
+    fregrid-latlon-remap.nc fregrid_gpu-latlon-remap.nc \
+    || fail_ CPU/GPU lat-lon remap areas differ

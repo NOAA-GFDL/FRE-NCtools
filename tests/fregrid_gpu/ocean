@@ -1,0 +1,70 @@
+#!/bin/sh
+
+# Copyright (C) 2026 Geophysical Fluid Dynamics Laboratory
+
+# This file is part of the GFDL FRE NetCDF tools package (FRE-NCTools).
+
+# FRE-NCtools is free software: you can redistribute it and/or modify it under
+# the terms of the GNU Lesser General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or (at
+# your option) any later version.
+
+# FRE-NCtools is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU General Public License
+# for more details.
+
+# You should have received a copy of the GNU Lesser General Public
+# License along with FRE-NCTools.  If not, see
+# <http://www.gnu.org/licenses/>.
+
+if test "$VERBOSE" = yes; then
+    set -x
+fi
+
+. "${srcdir=.}/init.sh"
+
+# Create two depth-dependent fields and a matching tripolar ocean mosaic.
+"$builddir/create_temp_salt_file" || framework_failure_ failed to create ocean data
+make_hgrid \
+    --grid_type tripolar_grid --nxbnd 2 --nybnd 2 \
+    --xbnd=-280,80 --ybnd=-82,90 --nlon 720 --nlat 360 \
+    --grid_name ocean_grid \
+    || framework_failure_ failed to create ocean grid
+make_solo_mosaic \
+    --num_tiles 1 --dir ./ --mosaic_name ocean_mosaic \
+    --tile_file ocean_grid.nc --periodx 360 \
+    || framework_failure_ failed to create ocean mosaic
+
+# Check both sides of the equator as well as a region spanning it: truncating
+# the latitude bounds previously omitted source rows in these regions.
+for region in equator north south; do
+    case $region in
+        equator) lat_begin=-2; lat_end=2; require_missing=1 ;;
+        north) lat_begin=25; lat_end=35; require_missing=0 ;;
+        south) lat_begin=-35; lat_end=-25; require_missing=0 ;;
+    esac
+
+    # Remap the same two fields and depth levels using each implementation.
+    for program in fregrid fregrid_gpu; do
+        "$program" \
+            --input_mosaic ocean_mosaic.nc --input_file ocean_temp_salt.nc \
+            --scalar_field temp,salt --output_file "$program-$region.nc" \
+            --nlon 72 --nlat 10 --latBegin="$lat_begin" --latEnd="$lat_end" \
+            --KlevelBegin 1 --KlevelEnd 2 --remap_file "$program-$region-remap.nc" \
+            || fail_ "$program failed for $region"
+
+    done
+
+    # Compare output files
+    "$top_srcdir/tests/nc_cmp" -dm -v temp,salt -t 1e-9 \
+        "fregrid-$region.nc" "fregrid_gpu-$region.nc" \
+        || fail_ "CPU/GPU ocean results differ for $region"
+    # Compare parent indices exactly and exchange areas with relative tolerance.
+    "$top_srcdir/tests/nc_cmp" -dm -v tile1,tile1_cell,tile2_cell \
+        "fregrid-$region-remap.nc" "fregrid_gpu-$region-remap.nc" \
+        || fail_ "CPU/GPU ocean remap indices differ for $region"
+    "$top_srcdir/tests/nc_cmp" -d -v xgrid_area -T 1e-9 \
+        "fregrid-$region-remap.nc" "fregrid_gpu-$region-remap.nc" \
+        || fail_ "CPU/GPU ocean remap areas differ for $region"
+done

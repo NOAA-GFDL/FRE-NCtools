@@ -1,0 +1,147 @@
+#!/bin/sh
+
+# Copyright (C) 2026 Geophysical Fluid Dynamics Laboratory
+#
+# This file is part of the GFDL FRE NetCDF tools package (FRE-NCTools).
+#
+# FRE-NCtools is free software: you can redistribute it and/or modify it under
+# the terms of the GNU Lesser General Public License as published by
+# the Free Software Foundation, either version 3 of the License, or
+# (at your option) any later version.
+#
+# FRE-NCtools is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Lesser General Public
+# License for more details.
+#
+# You should have received a copy of the GNU Lesser General Public
+# License along with FRE-NCtools.  If not, see
+# <http://www.gnu.org/licenses/>.
+
+if test "$VERBOSE" = yes; then
+    set -x
+fi
+
+. "${srcdir=.}/init.sh"
+
+# Distinct constant levels contain masked cells that require extrapolation.
+ncgen -o input.nc <<'EOF' || framework_failure_ failed to create input data
+netcdf input {
+dimensions:
+    xaxis = 4 ;
+    yaxis = 4 ;
+    zaxis = 3 ;
+variables:
+    double xaxis(xaxis) ;
+        xaxis:cartesian_axis = "X" ;
+        xaxis:units = "degrees_east" ;
+    double yaxis(yaxis) ;
+        yaxis:cartesian_axis = "Y" ;
+        yaxis:units = "degrees_north" ;
+    double zaxis(zaxis) ;
+        zaxis:cartesian_axis = "Z" ;
+        zaxis:units = "m" ;
+        zaxis:positive = "down" ;
+    double temp(zaxis, yaxis, xaxis) ;
+        temp:missing_value = -9999. ;
+    double area(yaxis, xaxis) ;
+        area:units = "m2" ;
+    double weighted(zaxis, yaxis, xaxis) ;
+        weighted:missing_value = -9999. ;
+        weighted:cell_measures = "area: area" ;
+    double total(zaxis, yaxis, xaxis) ;
+        total:missing_value = -9999. ;
+        total:cell_methods = "area: sum" ;
+    :description = "Extrapolation test" ;
+data:
+    xaxis = 5, 15, 25, 35 ;
+    yaxis = -30, -10, 10, 30 ;
+    zaxis = 0, 10, 20 ;
+    temp = -9999, 1, 1, 1, 1, 1, 1, 1,
+           1, 1, 1, 1, 1, 1, 1, 1,
+           2, 2, 2, 2, 2, -9999, 2, 2,
+           2, 2, 2, 2, 2, 2, 2, 2,
+           3, 3, 3, 3, 3, 3, 3, 3,
+           3, 3, -9999, 3, 3, 3, 3, 3 ;
+    area = 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1 ;
+    weighted = 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+               2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+               3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 ;
+    total = 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+            2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2,
+            3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3 ;
+}
+EOF
+ncgen -o vgrid.nc <<'EOF' || framework_failure_ failed to create vertical grid
+netcdf vgrid {
+dimensions: nzv = 5 ;
+variables: double zeta(nzv) ;
+data: zeta = 0, 5, 10, 15, 20 ;
+}
+EOF
+
+make_hgrid \
+    --grid_type regular_lonlat_grid --nxbnd 2 --nybnd 2 \
+    --xbnd=0,40 --ybnd=-40,40 --nlon 8 --nlat 8 --grid_name input_grid \
+    || framework_failure_ failed to create input grid
+make_solo_mosaic --num_tiles 1 --dir ./ --mosaic_name input_mosaic \
+    --tile_file input_grid.nc \
+    || framework_failure_ failed to create input mosaic
+
+# Compare all levels, a single level, a subset, target-grid normalization,
+# and the implicit extrapolation enabled by vertical interpolation.
+for mode in all single subset target vertical; do
+    case $mode in
+        all) set -- --extrapolate ;;
+        single) set -- --extrapolate --KlevelBegin 1 --KlevelEnd 1 ;;
+        subset) set -- --extrapolate --KlevelBegin 2 --KlevelEnd 3 ;;
+        target) set -- --extrapolate --target_grid ;;
+        vertical) set -- --dst_vgrid vgrid.nc ;;
+    esac
+    for program in fregrid fregrid_gpu; do
+        "$program" \
+            --input_mosaic input_mosaic.nc --input_file input.nc \
+            --scalar_field temp --output_file "$program-$mode.nc" \
+            --nlon 2 --nlat 2 --lonBegin=0 --lonEnd=40 --latBegin=-40 --latEnd=40 \
+            "$@" \
+            || fail_ "$program failed for $mode"
+    done
+
+    "$top_srcdir/tests/nc_cmp" -dm -v temp -t 1e-9 \
+        "fregrid-$mode.nc" "fregrid_gpu-$mode.nc" \
+        || fail_ "CPU/GPU extrapolation results differ for $mode"
+done
+
+# Cell measures and area sums remain supported for a single selected level.
+for field in weighted total; do
+    for program in fregrid fregrid_gpu; do
+        "$program" \
+            --input_mosaic input_mosaic.nc --input_file input.nc \
+            --scalar_field "$field" --output_file "$program-$field-single.nc" \
+            --nlon 2 --nlat 2 --lonBegin=0 --lonEnd=40 --latBegin=-40 --latEnd=40 \
+            --extrapolate --KlevelBegin 2 --KlevelEnd 2 \
+            || fail_ "$program failed for single-level $field"
+    done
+    "$top_srcdir/tests/nc_cmp" -dm -v "$field" -t 1e-9 \
+        "fregrid-$field-single.nc" "fregrid_gpu-$field-single.nc" \
+        || fail_ "CPU/GPU single-level $field results differ"
+done
+
+# Match the CPU's restrictions on multi-level cell measures and area sums.
+for field in weighted total; do
+    case $field in
+        weighted) error='cell_measures should be false when nz > 1' ;;
+        total) error='cell_methods should not be sum when nz > 1' ;;
+    esac
+    for program in fregrid fregrid_gpu; do
+        if "$program" \
+            --input_mosaic input_mosaic.nc --input_file input.nc \
+            --scalar_field "$field" --output_file "$program-$field.nc" \
+            --nlon 2 --nlat 2 --lonBegin=0 --lonEnd=40 --latBegin=-40 --latEnd=40 \
+            --extrapolate > "$program-$field.log" 2>&1; then
+            fail_ "$program unexpectedly accepted multi-level $field"
+        fi
+        grep -F "$error" "$program-$field.log" > /dev/null \
+            || fail_ "$program failed for an unexpected reason with $field"
+    done
+done
