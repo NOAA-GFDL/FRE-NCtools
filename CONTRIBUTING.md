@@ -23,6 +23,7 @@ and feel free to propose changes to this document in a pull request.
   * [Suggesting Enhancements](#suggesting-enhancements)
   * [Pull Requests](#pull-requests)
   * [Tests](#tests)
+* [Releases](#releases)
 * [Styleguides](#styleguides)
 
 ## Code of Conduct
@@ -106,6 +107,11 @@ test harness used in the GNU coreutils package.
 All new features and bug fixes should, when possible, include a test.
 If a test is not included with a pull request, the pull request should
 explain the reason for not including the test.
+
+## Releases
+
+Maintainers can find the steps for making a release in
+[RELEASING.md](RELEASING.md).
 
 ## Style Guides
 
